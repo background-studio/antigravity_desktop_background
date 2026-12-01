@@ -20,10 +20,20 @@ fn main() {
         .replace("\r\n", "\n");
     let background_css = extract_raw(&source, "const BACKGROUND_CSS = String.raw`");
     let review_shadow_css = extract_raw(&source, "const REVIEW_SHADOW_CSS = String.raw`");
-    let runtime_template = extract_raw(&source, "  return String.raw`");
+    let plugin_iframe_css = extract_raw(&source, "const PLUGIN_IFRAME_CSS = String.raw`");
+    let plugin_iframe_template = extract_raw(
+        &source,
+        "  // PLUGIN_IFRAME_PAYLOAD_TEMPLATE\n  return String.raw`",
+    );
+    let runtime_template = extract_raw(
+        &source,
+        "  const reviewShadowStyleId = JSON.stringify(REVIEW_SHADOW_STYLE_ID);\n  return String.raw`",
+    );
     let generated = format!(
         "pub const BACKGROUND_CSS: &str = {background_css:?};\n\
          pub const REVIEW_SHADOW_CSS: &str = {review_shadow_css:?};\n\
+         pub const PLUGIN_IFRAME_CSS: &str = {plugin_iframe_css:?};\n\
+         pub const PLUGIN_IFRAME_PAYLOAD_TEMPLATE: &str = {plugin_iframe_template:?};\n\
          pub const PAYLOAD_TEMPLATE: &str = {runtime_template:?};\n"
     );
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("payload_assets.rs");

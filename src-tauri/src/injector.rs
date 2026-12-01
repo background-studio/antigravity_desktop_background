@@ -28,6 +28,9 @@ const HUB_PAGE_PROBE: &str = r#"Boolean(document.documentElement && (typeof wind
 const PAGE_HAS_PAYLOAD: &str =
     r#"Boolean(window.__ANTIGRAVITY_BACKGROUND_STUDIO__?.isHealthy?.())"#;
 
+const PLUGIN_IFRAME_HAS_PAYLOAD: &str =
+    r#"Boolean(window.__ANTIGRAVITY_BACKGROUND_STUDIO_PLUGIN__?.isHealthy?.())"#;
+
 const REMOVE_RENDERER_PAYLOAD: &str = r#"(() => {
   const state = window.__ANTIGRAVITY_BACKGROUND_STUDIO__;
   if (state?.cleanup) return state.cleanup();
@@ -39,6 +42,19 @@ const REMOVE_RENDERER_PAYLOAD: &str = r#"(() => {
     "antigravity-background-home-disabled", "antigravity-background-task-disabled", "antigravity-background-fit-tile"
   );
   delete window.__ANTIGRAVITY_BACKGROUND_STUDIO__;
+  return true;
+})()"#;
+
+const REMOVE_PLUGIN_IFRAME_PAYLOAD: &str = r#"(() => {
+  const state = window.__ANTIGRAVITY_BACKGROUND_STUDIO_PLUGIN__;
+  if (state?.cleanup) return state.cleanup();
+  document.getElementById("antigravity-background-plugin-style")?.remove();
+  document.getElementById("antigravity-background-early-transparency")?.remove();
+  document.documentElement?.classList.remove(
+    "antigravity-background-plugin-active",
+    "antigravity-background-plugin-scrolled"
+  );
+  delete window.__ANTIGRAVITY_BACKGROUND_STUDIO_PLUGIN__;
   return true;
 })()"#;
 
@@ -67,6 +83,8 @@ const EARLY_TRANSPARENCY_SCRIPT: &str = r#"(() => {
 #[serde(rename_all = "camelCase")]
 struct CdpTarget {
     id: String,
+    #[serde(default)]
+    parent_id: Option<String>,
     #[serde(rename = "type")]
     target_type: String,
     url: String,
@@ -170,26 +188,56 @@ pub fn is_antigravity_hub_target_url(value: &str) -> bool {
     matches!(url.port(), Some(port) if port > 0)
 }
 
-fn list_targets(port: u16, browser_id: &str) -> Result<Vec<CdpTarget>, String> {
+/// Antigravity Desktop 的 UI 插件面板（如右侧 Swarm 面板、Powertools、MCP Apps 等）运行在
+/// 主窗口挂载的 `plugin://<plugin-host>/...` 跨源 iframe 中，只需注入轻量的透明样式，不注入媒体层。
+pub fn is_antigravity_plugin_iframe_url(value: &str) -> bool {
+    let Ok(url) = Url::parse(value) else {
+        return false;
+    };
+    url.scheme() == "plugin" && url.host_str().is_some_and(|host| !host.is_empty())
+}
+
+struct DiscoveredTargets {
+    hub_pages: Vec<CdpTarget>,
+    plugin_iframes: Vec<CdpTarget>,
+}
+
+fn list_all_targets(port: u16, browser_id: &str) -> Result<DiscoveredTargets, String> {
     if read_browser_identity(port)? != browser_id {
         return Err("CDP 浏览器身份已变化，拒绝继续注入。".to_string());
     }
     let targets: Vec<CdpTarget> = fetch_json(port, "/json/list")?;
-    Ok(targets
-        .into_iter()
-        .filter(|target| {
-            target.target_type == "page"
-                && is_antigravity_hub_target_url(&target.url)
-                && valid_target_id(&target.id)
-                && validate_websocket_url(
-                    &target.web_socket_debugger_url,
-                    port,
-                    "page",
-                    Some(&target.id),
-                )
-                .is_ok()
-        })
-        .collect())
+    let mut hub_pages = Vec::new();
+    let mut plugin_iframes = Vec::new();
+    for target in targets {
+        if !valid_target_id(&target.id)
+            || validate_websocket_url(
+                &target.web_socket_debugger_url,
+                port,
+                "page",
+                Some(&target.id),
+            )
+            .is_err()
+        {
+            continue;
+        }
+        if target.target_type == "page" && is_antigravity_hub_target_url(&target.url) {
+            hub_pages.push(target);
+        } else if target.target_type == "iframe"
+            && is_antigravity_plugin_iframe_url(&target.url)
+            && target.parent_id.as_deref().is_some_and(valid_target_id)
+        {
+            plugin_iframes.push(target);
+        }
+    }
+    Ok(DiscoveredTargets {
+        hub_pages,
+        plugin_iframes,
+    })
+}
+
+fn list_targets(port: u16, browser_id: &str) -> Result<Vec<CdpTarget>, String> {
+    Ok(list_all_targets(port, browser_id)?.hub_pages)
 }
 
 enum WorkerRequest {
@@ -432,10 +480,18 @@ struct ManagedSession {
     revision: Option<String>,
 }
 
+struct ManagedPluginIframeSession {
+    parent_id: String,
+    session: CdpSession,
+    early_script_id: Option<String>,
+    revision: Option<String>,
+}
+
 struct InjectorInner {
     port: u16,
     browser_id: String,
     sessions: HashMap<String, ManagedSession>,
+    plugin_iframe_sessions: HashMap<String, ManagedPluginIframeSession>,
     bundle: Option<PayloadBundle>,
     paused: bool,
     target_ids: Vec<String>,
@@ -473,12 +529,65 @@ fn remove_from_session(managed: &mut ManagedSession) {
     managed.revision = None;
 }
 
+fn remove_from_plugin_iframe_session(managed: &mut ManagedPluginIframeSession) {
+    if let Some(identifier) = managed.early_script_id.take() {
+        let _ = managed.session.send(
+            "Page.removeScriptToEvaluateOnNewDocument",
+            json!({ "identifier": identifier }),
+        );
+    }
+    let _ = managed.session.evaluate(REMOVE_PLUGIN_IFRAME_PAYLOAD);
+    managed.revision = None;
+}
+
 fn page_has_payload(session: &CdpSession) -> bool {
     session
         .evaluate(PAGE_HAS_PAYLOAD)
         .ok()
         .and_then(|value| value.as_bool())
         .unwrap_or(true)
+}
+
+fn plugin_iframe_has_payload(session: &CdpSession) -> bool {
+    session
+        .evaluate(PLUGIN_IFRAME_HAS_PAYLOAD)
+        .ok()
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true)
+}
+
+fn apply_to_plugin_iframe_session(
+    managed: &mut ManagedPluginIframeSession,
+    payload: &ActivePayload,
+) -> Result<(), String> {
+    let revision = &payload.plugin_iframe_revision;
+    if managed.revision.is_some() && !plugin_iframe_has_payload(&managed.session) {
+        managed.revision = None;
+    }
+    if managed.revision.as_deref() == Some(revision) {
+        return Ok(());
+    }
+    if let Some(identifier) = managed.early_script_id.take() {
+        let _ = managed.session.send(
+            "Page.removeScriptToEvaluateOnNewDocument",
+            json!({ "identifier": identifier }),
+        );
+    }
+    managed
+        .session
+        .send("Page.setBypassCSP", json!({ "enabled": true }))?;
+    let early_source = early_payload_for(&payload.plugin_iframe_script, revision);
+    let early = managed.session.send(
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({ "source": early_source }),
+    )?;
+    managed.early_script_id = early
+        .get("identifier")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    managed.session.evaluate(&payload.plugin_iframe_script)?;
+    managed.revision = Some(revision.to_string());
+    Ok(())
 }
 
 fn apply_to_session(managed: &mut ManagedSession, payload: &ActivePayload) -> Result<(), String> {
@@ -526,7 +635,7 @@ fn sync_inner(inner: &Arc<Mutex<InjectorInner>>, active_count: &AtomicUsize, for
     let Ok(mut inner) = inner.lock() else {
         return;
     };
-    let Ok(targets) = list_targets(inner.port, &inner.browser_id) else {
+    let Ok(discovered_targets) = list_all_targets(inner.port, &inner.browser_id) else {
         let applied = inner
             .sessions
             .values()
@@ -535,14 +644,15 @@ fn sync_inner(inner: &Arc<Mutex<InjectorInner>>, active_count: &AtomicUsize, for
         active_count.store(applied, Ordering::Relaxed);
         return;
     };
-    let target_ids_set = targets
+    let target_ids_set = discovered_targets
+        .hub_pages
         .iter()
         .map(|target| target.id.as_str())
         .collect::<HashSet<_>>();
     inner
         .sessions
         .retain(|id, managed| target_ids_set.contains(id.as_str()) && !managed.session.is_closed());
-    for target in targets {
+    for target in discovered_targets.hub_pages {
         if inner.sessions.contains_key(&target.id) {
             continue;
         }
@@ -566,6 +676,48 @@ fn sync_inner(inner: &Arc<Mutex<InjectorInner>>, active_count: &AtomicUsize, for
         }
     }
 
+    let hub_ids_set = inner.sessions.keys().cloned().collect::<HashSet<_>>();
+    let plugin_iframe_ids_set = discovered_targets
+        .plugin_iframes
+        .iter()
+        .filter(|target| {
+            target
+                .parent_id
+                .as_ref()
+                .is_some_and(|parent_id| hub_ids_set.contains(parent_id))
+        })
+        .map(|target| target.id.as_str())
+        .collect::<HashSet<_>>();
+    inner.plugin_iframe_sessions.retain(|id, managed| {
+        plugin_iframe_ids_set.contains(id.as_str())
+            && hub_ids_set.contains(&managed.parent_id)
+            && !managed.session.is_closed()
+    });
+    for target in discovered_targets.plugin_iframes {
+        let Some(parent_id) = target
+            .parent_id
+            .clone()
+            .filter(|parent_id| hub_ids_set.contains(parent_id))
+        else {
+            continue;
+        };
+        if inner.plugin_iframe_sessions.contains_key(&target.id) {
+            continue;
+        }
+        let Ok(session) = CdpSession::open(&target, inner.port) else {
+            continue;
+        };
+        inner.plugin_iframe_sessions.insert(
+            target.id,
+            ManagedPluginIframeSession {
+                parent_id,
+                session,
+                early_script_id: None,
+                revision: None,
+            },
+        );
+    }
+
     let mut discovered = inner.sessions.keys().cloned().collect::<Vec<_>>();
     discovered.sort();
     inner.target_ids = discovered;
@@ -580,6 +732,16 @@ fn sync_inner(inner: &Arc<Mutex<InjectorInner>>, active_count: &AtomicUsize, for
                     }
                     if let Err(error) = apply_to_session(managed, payload) {
                         eprintln!("CDP 注入失败 ({target_id}): {error}");
+                    }
+                }
+            }
+            for (target_id, managed) in &mut inner.plugin_iframe_sessions {
+                if let Some(payload) = bundle.payload_for(&managed.parent_id) {
+                    if force {
+                        managed.revision = None;
+                    }
+                    if let Err(error) = apply_to_plugin_iframe_session(managed, payload) {
+                        eprintln!("CDP 插件侧栏注入失败 ({target_id}): {error}");
                     }
                 }
             }
@@ -608,6 +770,7 @@ impl InjectorEngine {
                 port,
                 browser_id,
                 sessions: HashMap::new(),
+                plugin_iframe_sessions: HashMap::new(),
                 bundle: None,
                 paused: false,
                 target_ids: Vec::new(),
@@ -672,6 +835,9 @@ impl InjectorEngine {
         for managed in inner.sessions.values_mut() {
             remove_from_session(managed);
         }
+        for managed in inner.plugin_iframe_sessions.values_mut() {
+            remove_from_plugin_iframe_session(managed);
+        }
         self.active_count.store(0, Ordering::Relaxed);
         Ok(())
     }
@@ -684,6 +850,7 @@ impl InjectorEngine {
         }
         if let Ok(mut inner) = self.inner.lock() {
             inner.sessions.clear();
+            inner.plugin_iframe_sessions.clear();
             inner.target_ids.clear();
         }
         self.active_count.store(0, Ordering::Relaxed);
@@ -705,7 +872,14 @@ impl InjectorEngine {
                 .session
                 .send("Page.setBypassCSP", json!({ "enabled": false }));
         }
+        for managed in inner.plugin_iframe_sessions.values_mut() {
+            remove_from_plugin_iframe_session(managed);
+            let _ = managed
+                .session
+                .send("Page.setBypassCSP", json!({ "enabled": false }));
+        }
         inner.sessions.clear();
+        inner.plugin_iframe_sessions.clear();
         inner.target_ids.clear();
         self.active_count.store(0, Ordering::Relaxed);
         Ok(())
@@ -781,5 +955,24 @@ mod tests {
             "devtools://devtools/bundled/inspector.html"
         ));
         assert!(!is_antigravity_hub_target_url("https://127.0.0.1/"));
+    }
+
+    #[test]
+    fn injects_only_antigravity_plugin_iframe_urls() {
+        assert!(is_antigravity_plugin_iframe_url(
+            "plugin://swarm--swarm_board-63190/?token=abc&conversationId=123"
+        ));
+        assert!(is_antigravity_plugin_iframe_url(
+            "plugin://agy-powertools--inspector-60066/"
+        ));
+        assert!(!is_antigravity_plugin_iframe_url("plugin:///empty-host"));
+        assert!(!is_antigravity_plugin_iframe_url(
+            "https://127.0.0.1:51693/"
+        ));
+        assert!(!is_antigravity_plugin_iframe_url("about:blank"));
+        assert!(!is_antigravity_plugin_iframe_url("https://google.com/"));
+        assert!(!is_antigravity_plugin_iframe_url(
+            "devtools://devtools/bundled/inspector.html"
+        ));
     }
 }

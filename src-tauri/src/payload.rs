@@ -34,6 +34,13 @@ struct PayloadConfig<'a> {
     revision: &'a str,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PluginIframePayloadConfig<'a> {
+    display: &'a DisplaySettings,
+    revision: &'a str,
+}
+
 #[derive(Clone)]
 pub struct ActivePayload {
     pub script: String,
@@ -41,6 +48,8 @@ pub struct ActivePayload {
     pub media_bytes: Arc<[u8]>,
     pub media_mime_type: String,
     pub early_script: Option<String>,
+    pub plugin_iframe_script: String,
+    pub plugin_iframe_revision: String,
 }
 
 #[derive(Clone)]
@@ -95,6 +104,23 @@ fn render_script(
         .replace("${reviewShadowStyleId}", &review_style_id))
 }
 
+fn render_plugin_iframe_script(
+    display: &DisplaySettings,
+    plugin_revision: &str,
+) -> Result<String, String> {
+    let serialized = serde_json::to_string(&PluginIframePayloadConfig {
+        display,
+        revision: plugin_revision,
+    })
+    .map_err(|error| error.to_string())?
+    .replace('<', "\\u003c");
+    let css =
+        serde_json::to_string(generated::PLUGIN_IFRAME_CSS).map_err(|error| error.to_string())?;
+    Ok(generated::PLUGIN_IFRAME_PAYLOAD_TEMPLATE
+        .replace("${serialized}", &serialized)
+        .replace("${css}", &css))
+}
+
 pub fn build_active_payload_from_bytes(
     bytes: Vec<u8>,
     kind: &MediaKind,
@@ -139,12 +165,21 @@ pub fn build_active_payload_from_bytes(
     } else {
         None
     };
+    let display_bytes = serde_json::to_vec(display).map_err(|error| error.to_string())?;
+    let plugin_iframe_revision = digest(&[
+        &display_bytes,
+        generated::PLUGIN_IFRAME_CSS.as_bytes(),
+        generated::PLUGIN_IFRAME_PAYLOAD_TEMPLATE.as_bytes(),
+    ]);
+    let plugin_iframe_script = render_plugin_iframe_script(display, &plugin_iframe_revision)?;
     Ok(ActivePayload {
         script,
         revision: payload_revision,
         media_bytes: Arc::from(bytes),
         media_mime_type: mime_type.to_string(),
         early_script,
+        plugin_iframe_script,
+        plugin_iframe_revision,
     })
 }
 
@@ -183,6 +218,21 @@ mod tests {
             .as_deref()
             .is_some_and(|script| script.contains("data:image/png;base64,")));
         assert_eq!(payload.revision.len(), 64);
+        assert!(payload
+            .plugin_iframe_script
+            .contains("__ANTIGRAVITY_BACKGROUND_STUDIO_PLUGIN__"));
+        assert!(payload
+            .plugin_iframe_script
+            .contains("antigravity-background-plugin-style"));
+        assert!(payload
+            .plugin_iframe_script
+            .contains("--sw-bg: transparent !important;"));
+        assert!(payload.plugin_iframe_script.contains("--o2-card"));
+        assert!(payload.plugin_iframe_script.contains(".toolbar.stuck"));
+        assert!(!payload
+            .plugin_iframe_script
+            .contains("data:image/png;base64,"));
+        assert_eq!(payload.plugin_iframe_revision.len(), 64);
     }
 
     #[test]

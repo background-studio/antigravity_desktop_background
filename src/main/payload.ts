@@ -253,6 +253,298 @@ const REVIEW_SHADOW_CSS = String.raw`
 :host { background-color: transparent !important; }
 `;
 
+/*
+ * Antigravity 的 UI 插件面板（如右侧 Swarm 面板、Powertools、MCP Apps 等）运行在独立的
+ * plugin:// 跨源 iframe（[data-testid="sidecar-iframe"]）中，父页面 CSS 无法穿透。
+ * 宿主 [data-side-panel-body] / [data-main-content-body] 已经按 surfaceOpacity 单层着过底色，
+ * 因此 iframe 内部只需将 html/body 与画布背景透出，并把卡片、吸顶栏与反色控件同步到当前透明度。
+ */
+const PLUGIN_IFRAME_CSS = String.raw`
+html.antigravity-background-plugin-active,
+html.antigravity-background-plugin-active body {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+/* 在 body 作用域内重映射表面与卡片令牌，不改写 :root 原版实色变量，保证实时跟随深/浅主题切换。 */
+html.antigravity-background-plugin-active body {
+  --background: transparent !important;
+  --content: transparent !important;
+  --shell: transparent !important;
+  --shell-canvas: transparent !important;
+  --color-background: transparent !important;
+  --color-content: transparent !important;
+  --sidebar: color-mix(in srgb, var(--agbg-solid-sidebar) calc(var(--agbg-sidebar-opacity) * 100%), transparent) !important;
+  --color-sidebar: color-mix(in srgb, var(--agbg-solid-sidebar) calc(var(--agbg-sidebar-opacity) * 100%), transparent) !important;
+  --card: color-mix(in srgb, var(--agbg-solid-card) calc(var(--agbg-card-opacity) * 100%), transparent) !important;
+  --color-card: color-mix(in srgb, var(--agbg-solid-card) calc(var(--agbg-card-opacity) * 100%), transparent) !important;
+  --glass: color-mix(in srgb, var(--agbg-solid-glass) calc(var(--agbg-card-opacity) * 100%), transparent) !important;
+  --vscode-editor-background: transparent !important;
+  --vscode-sideBar-background: color-mix(in srgb, var(--agbg-solid-sidebar) calc(var(--agbg-sidebar-opacity) * 100%), transparent) !important;
+  --vscode-editorWidget-background: color-mix(in srgb, var(--agbg-solid-card) calc(var(--agbg-card-opacity) * 100%), transparent) !important;
+  --vscode-textCodeBlock-background: color-mix(in srgb, var(--agbg-solid-card) calc(var(--agbg-card-opacity) * 100%), transparent) !important;
+  --vscode-editorGroupHeader-tabsBackground: color-mix(in srgb, var(--agbg-solid-sidebar) calc(var(--agbg-sidebar-opacity) * 100%), transparent) !important;
+  /* Swarm 面板在 :root 声明了 --sw-bg / --sw-card / --o2-card，需在 body 重新绑定以透出背景与卡片雾层。 */
+  --sw-bg: transparent !important;
+  --sw-card: color-mix(in srgb, var(--agbg-solid-card) calc(var(--agbg-card-opacity) * 100%), transparent) !important;
+  --o2-card: var(--sw-card) !important;
+}
+
+/* 反色文字保护，防止透明后隐身。 */
+html.antigravity-background-plugin-active .text-background {
+  color: var(--agbg-solid-background) !important;
+}
+
+/* Swarm 吸顶顶栏与筛选工具栏：顶部时保持通透，滚动后平滑加深半透明底避免与下方滚动卡片叠字。 */
+html.antigravity-background-plugin-active .header {
+  background: transparent !important;
+  transition: background-color 140ms ease;
+}
+html.antigravity-background-plugin-active.antigravity-background-plugin-scrolled .header {
+  background: color-mix(in srgb, var(--agbg-solid-background) calc(max(var(--agbg-menu-opacity) * 0.86, 0.76) * 100%), transparent) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+html.antigravity-background-plugin-active .toolbar {
+  background: transparent !important;
+  box-shadow: none !important;
+  transition: background-color 140ms ease;
+}
+html.antigravity-background-plugin-active .toolbar.stuck {
+  background: color-mix(in srgb, var(--agbg-solid-background) calc(max(var(--agbg-menu-opacity) * 0.86, 0.76) * 100%), transparent) !important;
+  box-shadow: none !important;
+  border-bottom: 1px solid var(--sw-line, var(--border));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+/* Swarm 中以 --sw-bg 作为反色文字/滑块圆点/选中态底色的控件，改用原主题实色或半透明卡片底。 */
+html.antigravity-background-plugin-active .toast {
+  color: var(--agbg-solid-background) !important;
+}
+html.antigravity-background-plugin-active .switch-track::after {
+  background: var(--agbg-solid-background) !important;
+}
+html.antigravity-background-plugin-active .slider::-webkit-slider-thumb {
+  border-color: var(--agbg-solid-background) !important;
+}
+html.antigravity-background-plugin-active .filter-dot {
+  box-shadow: 0 0 0 2px var(--agbg-solid-background) !important;
+}
+html.antigravity-background-plugin-active .segmented button.on {
+  background: var(--sw-card) !important;
+}
+html.antigravity-background-plugin-active .search:focus-within {
+  background: color-mix(in srgb, var(--agbg-solid-card) calc(var(--agbg-card-opacity) * 100%), transparent) !important;
+}
+
+/* Swarm 关系图节点与弹层保留清晰可读的半透明表面。 */
+html.antigravity-background-plugin-active .graph .node-box,
+html.antigravity-background-plugin-active .graph .bcast rect,
+html.antigravity-background-plugin-active .empty-icon .node {
+  fill: var(--sw-card) !important;
+}
+html.antigravity-background-plugin-active .graph .count,
+html.antigravity-background-plugin-active .graph .msg-dot {
+  stroke: var(--agbg-solid-background) !important;
+}
+html.antigravity-background-plugin-active .gif-modal-card,
+html.antigravity-background-plugin-active .select option {
+  background: color-mix(in srgb, var(--agbg-solid-card) calc(var(--agbg-menu-opacity) * 100%), transparent) !important;
+}
+html.antigravity-background-plugin-active .o2-tv {
+  background: color-mix(in srgb, rgb(11 12 14) calc(var(--agbg-menu-opacity) * 100%), transparent) !important;
+}
+`;
+
+export function buildPluginIframePayload(input: { display: DisplaySettings; revision: string }) {
+  const revision = createHash("sha256")
+    .update(input.revision)
+    .update(PLUGIN_IFRAME_CSS)
+    .digest("hex");
+  const serialized = JSON.stringify({ display: input.display, revision }).replace(/</g, "\\u003c");
+  const css = JSON.stringify(PLUGIN_IFRAME_CSS);
+  // PLUGIN_IFRAME_PAYLOAD_TEMPLATE
+  return String.raw`((config, cssText) => {
+    const STATE = "__ANTIGRAVITY_BACKGROUND_STUDIO_PLUGIN__";
+    const STYLE_ID = "antigravity-background-plugin-style";
+    const EARLY_STYLE_ID = "antigravity-background-early-transparency";
+    const ROOT_CLASS = "antigravity-background-plugin-active";
+    const SCROLLED_CLASS = "antigravity-background-plugin-scrolled";
+    const SOLID_TOKENS = {
+      "--agbg-solid-background": "--background",
+      "--agbg-solid-content": "--content",
+      "--agbg-solid-sidebar": "--sidebar",
+      "--agbg-solid-card": "--card",
+      "--agbg-solid-glass": "--glass"
+    };
+    const ROOT_PROPERTIES = [
+      "--agbg-sidebar-opacity", "--agbg-surface-opacity",
+      "--agbg-card-opacity", "--agbg-menu-opacity",
+      ...Object.keys(SOLID_TOKENS)
+    ];
+
+    const previous = window[STATE];
+    if (previous?.cleanup) previous.cleanup();
+    let scheduled = 0;
+
+    const cleanup = () => {
+      const state = window[STATE];
+      state?.observer?.disconnect();
+      if (state?.timer) clearInterval(state.timer);
+      if (state?.onScroll) window.removeEventListener("scroll", state.onScroll);
+      if (state?.onScheme) state.scheme?.removeEventListener?.("change", state.onScheme);
+      if (scheduled) cancelAnimationFrame(scheduled);
+      scheduled = 0;
+      for (const id of [STYLE_ID, EARLY_STYLE_ID]) document.getElementById(id)?.remove();
+      document.documentElement?.classList.remove(ROOT_CLASS, SCROLLED_CLASS);
+      for (const property of ROOT_PROPERTIES) document.documentElement?.style.removeProperty(property);
+      delete window[STATE];
+      return true;
+    };
+
+    const parseColorDark = (value) => {
+      if (!value) return null;
+      const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(value.trim());
+      if (hex) {
+        const raw = hex[1];
+        const parts = raw.length === 3
+          ? [parseInt(raw[0] + raw[0], 16), parseInt(raw[1] + raw[1], 16), parseInt(raw[2] + raw[2], 16)]
+          : [parseInt(raw.slice(0, 2), 16), parseInt(raw.slice(2, 4), 16), parseInt(raw.slice(4, 6), 16)];
+        return (parts[0] * 0.299 + parts[1] * 0.587 + parts[2] * 0.114) < 128;
+      }
+      const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(value.trim());
+      if (rgb) {
+        return (Number(rgb[1]) * 0.299 + Number(rgb[2]) * 0.587 + Number(rgb[3]) * 0.114) < 128;
+      }
+      return null;
+    };
+
+    const isDarkTheme = (computed) => {
+      const root = document.documentElement;
+      const bgDark = parseColorDark(computed?.getPropertyValue("--background"));
+      if (bgDark !== null) return bgDark;
+      const fgDark = parseColorDark(computed?.getPropertyValue("--foreground"));
+      if (fgDark !== null) return !fgDark;
+      const themeAttr = (root?.getAttribute("data-theme") || "").toLowerCase();
+      if (themeAttr.includes("light")) return false;
+      if (themeAttr.includes("dark")) return true;
+      const bodyClass = (document.body?.className || "").toLowerCase();
+      if (bodyClass.includes("light")) return false;
+      if (bodyClass.includes("dark")) return true;
+      const scheme = (root?.style?.colorScheme || computed?.colorScheme || "").toLowerCase();
+      if (scheme === "light") return false;
+      if (scheme === "dark") return true;
+      try {
+        return window.matchMedia("(prefers-color-scheme: dark)").matches;
+      } catch {}
+      return true;
+    };
+
+    const readSolidColors = () => {
+      const root = document.documentElement;
+      if (!root) return null;
+      const computed = getComputedStyle(root);
+      const dark = isDarkTheme(computed);
+      const fallbackBg = computed.getPropertyValue("--background").trim() || (dark ? "#070708" : "#fafafa");
+      const fallbackSidebar = computed.getPropertyValue("--sidebar").trim() || (dark ? "#111114" : "#f3f3f5");
+      const fallbackCard = computed.getPropertyValue("--card").trim() || (dark ? "#131317" : "#ffffff");
+      const colors = {};
+      for (const [target, source] of Object.entries(SOLID_TOKENS)) {
+        const value = computed.getPropertyValue(source).trim();
+        if (value) {
+          colors[target] = value;
+        } else if (source === "--sidebar") {
+          colors[target] = fallbackSidebar;
+        } else if (source === "--background" || source === "--content") {
+          colors[target] = fallbackBg;
+        } else {
+          colors[target] = fallbackCard;
+        }
+      }
+      return colors;
+    };
+
+    const install = () => {
+      const root = document.documentElement;
+      if (!root) return false;
+      const setProp = (name, value) => {
+        if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+      };
+      const colors = readSolidColors();
+      if (colors) for (const [name, value] of Object.entries(colors)) setProp(name, value);
+
+      let style = document.getElementById(STYLE_ID);
+      if (!style) {
+        style = document.createElement("style");
+        style.id = STYLE_ID;
+        (document.head || root).appendChild(style);
+      }
+      if (style.dataset.agbgRevision !== config.revision) {
+        style.textContent = cssText;
+        style.dataset.agbgRevision = config.revision;
+      }
+      document.getElementById(EARLY_STYLE_ID)?.remove();
+
+      const display = config.display;
+      if (!root.classList.contains(ROOT_CLASS)) root.classList.add(ROOT_CLASS);
+      const scrolled = (window.scrollY || document.documentElement?.scrollTop || 0) > 4;
+      if (root.classList.contains(SCROLLED_CLASS) !== scrolled) {
+        root.classList.toggle(SCROLLED_CLASS, scrolled);
+      }
+      setProp("--agbg-sidebar-opacity", String(display.sidebarOpacity));
+      setProp("--agbg-surface-opacity", String(display.surfaceOpacity));
+      setProp("--agbg-card-opacity", String(display.cardOpacity));
+      setProp("--agbg-menu-opacity", String(display.menuOpacity));
+      return true;
+    };
+
+    const updateScrolled = () => {
+      const root = document.documentElement;
+      if (!root) return;
+      const scrolled = (window.scrollY || root.scrollTop || 0) > 4;
+      if (root.classList.contains(SCROLLED_CLASS) !== scrolled) {
+        root.classList.toggle(SCROLLED_CLASS, scrolled);
+      }
+    };
+
+    const scheduleInstall = () => {
+      if (scheduled) return;
+      scheduled = requestAnimationFrame(() => { scheduled = 0; install(); });
+    };
+    const observer = new MutationObserver(scheduleInstall);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class", "data-theme"],
+    });
+    if (document.body) {
+      observer.observe(document.body, {
+        attributes: true,
+        attributeFilter: ["class", "style"],
+      });
+    }
+    const onScroll = () => updateScrolled();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    let scheme = null;
+    try { scheme = window.matchMedia("(prefers-color-scheme: dark)"); } catch {}
+    const onScheme = () => scheduleInstall();
+    scheme?.addEventListener?.("change", onScheme);
+    const timer = setInterval(install, 2500);
+    window[STATE] = {
+      revision: config.revision,
+      cleanup,
+      observer,
+      timer,
+      onScroll,
+      scheme,
+      onScheme,
+      isHealthy: () => Boolean(document.getElementById(STYLE_ID) && document.documentElement?.classList.contains(ROOT_CLASS)),
+    };
+    install();
+    return { installed: true, revision: config.revision };
+  })(${serialized}, ${css})`;
+}
+
 export interface PayloadInput {
   mediaUrl: string;
   mediaKind: MediaKind;

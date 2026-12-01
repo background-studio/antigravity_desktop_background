@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3
+
+- 修复 Antigravity 右侧 UI 插件侧栏（如 Swarm 面板、Powertools、MCP Apps 等 `plugin://` 跨源 `iframe`）不透明的问题：注入引擎现在按 `parentId` 精准识别主窗口挂载的 `plugin://` 子 iframe，并在其中注入轻量的透明样式与令牌重映射（不重复上传/插入媒体层，兼容多窗口独立配置且不污染窗口计数）。
+- 同步透明化 Swarm 面板画布与卡片（`--sw-bg` / `--sw-card` / `--o2-card`），保护 `.toast`、开关圆点、滑块、选中态按钮与关系图节点等反色控件可读性；吸顶 `.header` 与 `.toolbar` 在顶部保持完全通透，向下滚动后自动平滑加深半透明磨砂底以避免与下方卡片叠字。
+- 暂停（`pause`）与恢复官方外观（`restore` / `stop`）时同步清理全部 `plugin://` 子 iframe 的样式与新文档启动脚本。
+
 ## 0.1.2
 
 - 修复打开内置浏览器侧栏（`body[data-has-browser-hole="true"]`）时中间会话主区域变纯黑的问题：在 `#root` 作用域内将 `--background` 设为透明（继续保持 `:root` 原色不被修改，不污染 `app_storage.json`），消除 `.browser-hole-opaque`、`[data-pane-id]`、`[data-split-sash]` 与分屏容器回退到实色 `--background` 的遮挡。
